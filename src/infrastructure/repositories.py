@@ -48,8 +48,13 @@ class InMemoryUserRepository:
                 return True
         return False
 
-    async def get_all(self) -> List[User]:
-        return list(self._users.values())
+    async def get_all(self, limit: int = 100, offset: int = 0) -> List[User]:
+        users = list(self._users.values())
+        return users[offset:offset + limit]
+
+    async def get_children_by_parent_id(self, parent_id: str) -> List[User]:
+        """Get all children of a parent"""
+        return [u for u in self._users.values() if u.parent_id == parent_id]
 
 
 class InMemoryBrokerAccountRepository:

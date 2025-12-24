@@ -1,9 +1,10 @@
-f"""
+"""
 Dependency Injection Container.
 Provides dependencies for FastAPI endpoints.
 Following Dependency Inversion Principle (DIP) - SOLID
 """
 
+import os
 from functools import lru_cache
 from typing import Generator
 
@@ -25,10 +26,18 @@ from src.services.group_service import GroupService
 from src.services.ledger_service import VirtualLedgerService
 
 
+# Check if we should use PostgreSQL (for production with Supabase)
+USE_POSTGRES = os.getenv("USE_POSTGRES", "false").lower() == "true"
+
+
 class Container:
     """
     Simple DI Container.
     Manages singleton instances of repositories and services.
+    
+    Supports both:
+    - InMemory repositories (for demo/testing)
+    - PostgreSQL repositories (for production with Supabase)
     """
 
     _instance = None
@@ -41,13 +50,14 @@ class Container:
 
     def _initialize(self):
         """Initialize all dependencies"""
-        # Repositories (Singletons)
-        self._user_repo = InMemoryUserRepository()
-        self._broker_account_repo = InMemoryBrokerAccountRepository()
-        self._group_repo = InMemoryGroupRepository()
-        self._ledger_repo = InMemoryVirtualLedgerRepository()
+        global USE_POSTGRES
+        
+        if USE_POSTGRES:
+            self._init_postgres()
+        else:
+            self._init_inmemory()
 
-        # Infrastructure
+        # Infrastructure (same for both modes)
         self._cache_service = InMemoryCacheService()
 
         # Services
@@ -57,6 +67,29 @@ class Container:
         )
         self._group_service = GroupService(self._group_repo, self._user_repo)
         self._ledger_service = VirtualLedgerService(self._ledger_repo, self._group_repo)
+
+    def _init_inmemory(self):
+        """Initialize in-memory repositories (for demo)"""
+        self._user_repo = InMemoryUserRepository()
+        self._broker_account_repo = InMemoryBrokerAccountRepository()
+        self._group_repo = InMemoryGroupRepository()
+        self._ledger_repo = InMemoryVirtualLedgerRepository()
+
+    def _init_postgres(self):
+        """Initialize PostgreSQL repositories (for production)"""
+        # Import here to avoid loading asyncpg if not needed
+        from src.infrastructure.database import DatabasePool
+        from src.infrastructure.postgres_repositories import PostgresUserRepository
+        
+        # Note: Database pool must be initialized before use
+        # This will be done in app startup event
+        self._db_pool = DatabasePool()
+        self._user_repo = PostgresUserRepository(self._db_pool)
+        
+        # For now, keep these as InMemory until we create Postgres versions
+        self._broker_account_repo = InMemoryBrokerAccountRepository()
+        self._group_repo = InMemoryGroupRepository()
+        self._ledger_repo = InMemoryVirtualLedgerRepository()
 
     @property
     def user_repository(self) -> InMemoryUserRepository:
