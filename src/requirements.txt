@@ -1,8 +1,18 @@
-"""
-Requirements file for SmartVest Platform
-"""
-fastapi
+# SmartVest Platform Requirements
+fastapi>=0.104.0
 uvicorn[standard]
-pydantic
+pydantic>=2.0
 pydantic[email]
+pydantic-settings>=2.0
 python-multipart
+
+# Database
+sqlalchemy[asyncio]>=2.0
+asyncpg
+alembic
+
+# Logging
+structlog
+
+# Utils
+python-dotenv

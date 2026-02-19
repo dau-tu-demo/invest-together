@@ -1,1 +1,1 @@
-"""Core module - Contains interfaces, base classes and domain primitives"""
+"""Core module - Cross-cutting concerns: settings, logging, exceptions."""

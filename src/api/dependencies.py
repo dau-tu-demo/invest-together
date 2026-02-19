@@ -1,161 +1,151 @@
-"""
-Dependency Injection Container.
-Provides dependencies for FastAPI endpoints.
-Following Dependency Inversion Principle (DIP) - SOLID
+"""Dependency Injection - Function-based DI chain with Annotated aliases.
+
+Each dependency is a plain async function. FastAPI resolves them
+via ``Depends()`` and ``Annotated[]`` type aliases.
+
+Chain:  DB session → Repository → Service → Route handler
 """
 
-import os
-from functools import lru_cache
-from typing import Generator
+from collections.abc import AsyncGenerator
+from typing import Annotated
 
+from fastapi import Depends, Header
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.infrastructure.database.connection import get_db_session
+
+# ---------------------------------------------------------------------------
+# DB session alias
+# ---------------------------------------------------------------------------
+
+DbSession = Annotated[AsyncSession, Depends(get_db_session)]
+
+# ---------------------------------------------------------------------------
 # Repositories
-from src.infrastructure.repositories import (
-    InMemoryUserRepository,
-    InMemoryBrokerAccountRepository,
-    InMemoryGroupRepository,
-    InMemoryVirtualLedgerRepository,
+# ---------------------------------------------------------------------------
+
+from src.infrastructure.database.repositories.user_repository import UserRepository  # noqa: E402
+from src.infrastructure.database.repositories.group_repository import (  # noqa: E402
+    GroupRepository,
+    GroupMemberRepository,
+)
+from src.infrastructure.database.repositories.broker_repository import BrokerAccountRepository  # noqa: E402
+from src.infrastructure.database.repositories.ledger_repository import (  # noqa: E402
+    LedgerRepository,
+    VirtualPositionRepository,
+    LedgerEntryRepository,
 )
 
-# Infrastructure
-from src.infrastructure.cache import InMemoryCacheService
 
+def get_user_repository(session: DbSession) -> UserRepository:
+    return UserRepository(session)
+
+
+def get_group_repository(session: DbSession) -> GroupRepository:
+    return GroupRepository(session)
+
+
+def get_group_member_repository(session: DbSession) -> GroupMemberRepository:
+    return GroupMemberRepository(session)
+
+
+def get_broker_account_repository(session: DbSession) -> BrokerAccountRepository:
+    return BrokerAccountRepository(session)
+
+
+def get_ledger_repository(session: DbSession) -> LedgerRepository:
+    return LedgerRepository(session)
+
+
+def get_position_repository(session: DbSession) -> VirtualPositionRepository:
+    return VirtualPositionRepository(session)
+
+
+def get_entry_repository(session: DbSession) -> LedgerEntryRepository:
+    return LedgerEntryRepository(session)
+
+
+# Annotated aliases for repositories
+UserRepo = Annotated[UserRepository, Depends(get_user_repository)]
+GroupRepo = Annotated[GroupRepository, Depends(get_group_repository)]
+MemberRepo = Annotated[GroupMemberRepository, Depends(get_group_member_repository)]
+BrokerRepo = Annotated[BrokerAccountRepository, Depends(get_broker_account_repository)]
+LedgerRepo = Annotated[LedgerRepository, Depends(get_ledger_repository)]
+PositionRepo = Annotated[VirtualPositionRepository, Depends(get_position_repository)]
+EntryRepo = Annotated[LedgerEntryRepository, Depends(get_entry_repository)]
+
+# ---------------------------------------------------------------------------
 # Services
-from src.services.user_service import UserService
-from src.services.broker_service import BrokerIntegrationService
-from src.services.group_service import GroupService
-from src.services.ledger_service import VirtualLedgerService
+# ---------------------------------------------------------------------------
+
+from src.application.services.user_service import UserService  # noqa: E402
+from src.application.services.group_service import GroupService  # noqa: E402
+from src.application.services.broker_service import BrokerService  # noqa: E402
+from src.application.services.ledger_service import LedgerService  # noqa: E402
 
 
-# Check if we should use PostgreSQL (for production with Supabase)
-USE_POSTGRES = os.getenv("USE_POSTGRES", "false").lower() == "true"
+def get_user_service(user_repo: UserRepo) -> UserService:
+    return UserService(user_repository=user_repo)
 
 
-class Container:
+def get_group_service(
+    group_repo: GroupRepo,
+    member_repo: MemberRepo,
+    user_repo: UserRepo,
+) -> GroupService:
+    return GroupService(
+        group_repository=group_repo,
+        member_repository=member_repo,
+        user_repository=user_repo,
+    )
+
+
+def get_broker_service(broker_repo: BrokerRepo) -> BrokerService:
+    return BrokerService(account_repository=broker_repo)
+
+
+def get_ledger_service(
+    ledger_repo: LedgerRepo,
+    position_repo: PositionRepo,
+    entry_repo: EntryRepo,
+    group_repo: GroupRepo,
+) -> LedgerService:
+    return LedgerService(
+        ledger_repository=ledger_repo,
+        position_repository=position_repo,
+        entry_repository=entry_repo,
+        group_repository=group_repo,
+    )
+
+
+# Annotated aliases for services
+UserSvc = Annotated[UserService, Depends(get_user_service)]
+GroupSvc = Annotated[GroupService, Depends(get_group_service)]
+BrokerSvc = Annotated[BrokerService, Depends(get_broker_service)]
+LedgerSvc = Annotated[LedgerService, Depends(get_ledger_service)]
+
+# ---------------------------------------------------------------------------
+# Auth helper (simplified - replace with JWT in production)
+# ---------------------------------------------------------------------------
+
+from uuid import UUID  # noqa: E402
+from fastapi import HTTPException  # noqa: E402
+
+
+async def get_current_user_id(
+    x_user_id: str | None = Header(None, alias="X-User-ID"),
+) -> UUID:
+    """Extract current user ID from header.
+
+    In production, this would decode a JWT token.
+    For development, we use the X-User-ID header.
     """
-    Simple DI Container.
-    Manages singleton instances of repositories and services.
-    
-    Supports both:
-    - InMemory repositories (for demo/testing)
-    - PostgreSQL repositories (for production with Supabase)
-    """
-
-    _instance = None
-
-    def __new__(cls):
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialize()
-        return cls._instance
-
-    def _initialize(self):
-        """Initialize all dependencies"""
-        global USE_POSTGRES
-        
-        if USE_POSTGRES:
-            self._init_postgres()
-        else:
-            self._init_inmemory()
-
-        # Infrastructure (same for both modes)
-        self._cache_service = InMemoryCacheService()
-
-        # Services
-        self._user_service = UserService(self._user_repo)
-        self._broker_service = BrokerIntegrationService(
-            self._broker_account_repo, self._cache_service
-        )
-        self._group_service = GroupService(self._group_repo, self._user_repo)
-        self._ledger_service = VirtualLedgerService(self._ledger_repo, self._group_repo)
-
-    def _init_inmemory(self):
-        """Initialize in-memory repositories (for demo)"""
-        self._user_repo = InMemoryUserRepository()
-        self._broker_account_repo = InMemoryBrokerAccountRepository()
-        self._group_repo = InMemoryGroupRepository()
-        self._ledger_repo = InMemoryVirtualLedgerRepository()
-
-    def _init_postgres(self):
-        """Initialize PostgreSQL repositories (for production)"""
-        # Import here to avoid loading asyncpg if not needed
-        from src.infrastructure.database import DatabasePool
-        from src.infrastructure.postgres_repositories import PostgresUserRepository
-        
-        # Note: Database pool must be initialized before use
-        # This will be done in app startup event
-        self._db_pool = DatabasePool()
-        self._user_repo = PostgresUserRepository(self._db_pool)
-        
-        # For now, keep these as InMemory until we create Postgres versions
-        self._broker_account_repo = InMemoryBrokerAccountRepository()
-        self._group_repo = InMemoryGroupRepository()
-        self._ledger_repo = InMemoryVirtualLedgerRepository()
-
-    @property
-    def user_repository(self) -> InMemoryUserRepository:
-        return self._user_repo
-
-    @property
-    def broker_account_repository(self) -> InMemoryBrokerAccountRepository:
-        return self._broker_account_repo
-
-    @property
-    def group_repository(self) -> InMemoryGroupRepository:
-        return self._group_repo
-
-    @property
-    def ledger_repository(self) -> InMemoryVirtualLedgerRepository:
-        return self._ledger_repo
-
-    @property
-    def cache_service(self) -> InMemoryCacheService:
-        return self._cache_service
-
-    @property
-    def user_service(self) -> UserService:
-        return self._user_service
-
-    @property
-    def broker_service(self) -> BrokerIntegrationService:
-        return self._broker_service
-
-    @property
-    def group_service(self) -> GroupService:
-        return self._group_service
-
-    @property
-    def ledger_service(self) -> VirtualLedgerService:
-        return self._ledger_service
+    if not x_user_id:
+        raise HTTPException(status_code=401, detail="Missing X-User-ID header")
+    try:
+        return UUID(x_user_id)
+    except ValueError:
+        raise HTTPException(status_code=401, detail="Invalid X-User-ID format (expected UUID)")
 
 
-# Singleton container instance
-@lru_cache()
-def get_container() -> Container:
-    """Get the singleton container instance"""
-    return Container()
-
-
-# FastAPI Dependency functions
-def get_user_service() -> UserService:
-    """FastAPI dependency for UserService"""
-    return get_container().user_service
-
-
-def get_broker_service() -> BrokerIntegrationService:
-    """FastAPI dependency for BrokerIntegrationService"""
-    return get_container().broker_service
-
-
-def get_group_service() -> GroupService:
-    """FastAPI dependency for GroupService"""
-    return get_container().group_service
-
-
-def get_ledger_service() -> VirtualLedgerService:
-    """FastAPI dependency for VirtualLedgerService"""
-    return get_container().ledger_service
-
-
-def get_cache_service() -> InMemoryCacheService:
-    """FastAPI dependency for CacheService"""
-    return get_container().cache_service
+CurrentUserId = Annotated[UUID, Depends(get_current_user_id)]
